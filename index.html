@@ -290,31 +290,10 @@ select.si{flex:0 0 auto;font-size:12px;}
       <div class="card">
         <div class="card-head">
           <span class="card-title">💳 支払方法別 集計</span>
-          <span style="font-size:11px;color:var(--muted);">楽天カード / その他カード / 現金 / 口座引落</span>
+          <span style="font-size:11px;color:var(--muted);">設定の支払方法ごとに集計</span>
         </div>
         <div class="card-body">
-          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:20px;">
-            <div style="background:var(--s2);border:1px solid var(--border);border-radius:9px;padding:12px;text-align:center;">
-              <div style="font-size:11px;color:var(--muted);margin-bottom:5px;">💳 楽天カード</div>
-              <div id="pay-card" style="font-size:17px;font-weight:700;font-family:'DM Mono',monospace;color:var(--red2);">¥0</div>
-              <div id="pay-card-sub" style="font-size:11px;color:var(--muted);margin-top:3px;">0件</div>
-            </div>
-            <div style="background:var(--s2);border:1px solid var(--border);border-radius:9px;padding:12px;text-align:center;">
-              <div style="font-size:11px;color:var(--muted);margin-bottom:5px;">💳 その他カード</div>
-              <div id="pay-card2" style="font-size:17px;font-weight:700;font-family:'DM Mono',monospace;color:var(--blue);">¥0</div>
-              <div id="pay-card2-sub" style="font-size:11px;color:var(--muted);margin-top:3px;">0件</div>
-            </div>
-            <div style="background:var(--s2);border:1px solid var(--border);border-radius:9px;padding:12px;text-align:center;">
-              <div style="font-size:11px;color:var(--muted);margin-bottom:5px;">💴 現金</div>
-              <div id="pay-cash" style="font-size:17px;font-weight:700;font-family:'DM Mono',monospace;color:var(--green);">¥0</div>
-              <div id="pay-cash-sub" style="font-size:11px;color:var(--muted);margin-top:3px;">0件</div>
-            </div>
-            <div style="background:var(--s2);border:1px solid var(--border);border-radius:9px;padding:12px;text-align:center;">
-              <div style="font-size:11px;color:var(--muted);margin-bottom:5px;">🏦 口座引落</div>
-              <div id="pay-bank" style="font-size:17px;font-weight:700;font-family:'DM Mono',monospace;color:var(--gold);">¥0</div>
-              <div id="pay-bank-sub" style="font-size:11px;color:var(--muted);margin-top:3px;">0件</div>
-            </div>
-          </div>
+          <div id="pay-cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:20px;"></div>
           <canvas id="pay-chart" style="max-height:200px;"></canvas>
         </div>
       </div>
@@ -786,7 +765,7 @@ function showPage(id){
   if(idx!==undefined) document.querySelectorAll('.tab')[idx].classList.add('active');
   if(id==='home') refreshHome();
   if(id==='settings'){ renderFixedList(); updateFcCats(); renderSettingsPage(); updatePaySelects(); document.getElementById('fc-month').value=new Date().toISOString().slice(0,7); }
-  if(id==='add') initManualForm();
+  if(id==='add'){ updatePaySelects(); initManualForm(); }
 }
 
 // ── Home / Charts ──
@@ -796,9 +775,12 @@ function refreshHome(){
   document.getElementById('main-content').style.display = has?'block':'none';
   if(!has) return;
   buildPills();
+  updatePayFilter();
+  updatePaySelects();
   renderStats();
   renderCatChart();
   renderMonthChart();
+  renderPayChart();
   renderTable();
   const s=document.getElementById('status');
   s.textContent=`${allData.length}件`;
@@ -872,33 +854,51 @@ function renderStats(){
   const top=Object.entries(ct).sort((a,b)=>b[1]-a[1])[0];
   document.getElementById('s-top').textContent=top?(CAT_EMOJI[top[0]]||'')+' '+top[0]:'-';
   document.getElementById('s-top-sub').textContent=top?fmt(top[1]):'-';
-  // 支払方法別集計
-  const pays={'楽天カード':0,'その他カード':0,'現金':0,'口座':0};
-  const payCnt={'楽天カード':0,'その他カード':0,'現金':0,'口座':0};
-  fd.filter(r=>r.type!=='income').forEach(r=>{
-    const raw=r.payMethod;
-    const p=(raw&&raw!=='undefined'&&raw!=='null'&&['楽天カード','その他カード','現金','口座'].includes(raw))?raw:(raw==='カード'?'楽天カード':'楽天カード');
-    if(pays[p]!==undefined){pays[p]+=r.amount;payCnt[p]++;}
-  });
-  document.getElementById('pay-card').textContent=fmt(pays['楽天カード']);
-  document.getElementById('pay-card-sub').textContent=payCnt['楽天カード']+'件';
-  document.getElementById('pay-card2').textContent=fmt(pays['その他カード']);
-  document.getElementById('pay-card2-sub').textContent=payCnt['その他カード']+'件';
-  document.getElementById('pay-cash').textContent=fmt(pays['現金']);
-  document.getElementById('pay-cash-sub').textContent=payCnt['現金']+'件';
-  document.getElementById('pay-bank').textContent=fmt(pays['口座']);
-  document.getElementById('pay-bank-sub').textContent=payCnt['口座']+'件';
+  // 支払方法別集計（設定の支払方法に合わせて動的に表示）
+  renderPayCards(fd);
 }
 
+function payOf(r){
+  const raw=r.payMethod;
+  return (raw&&raw!=='undefined'&&raw!=='null') ? (raw==='カード'?'楽天カード':raw) : '楽天カード';
+}
+// 設定の支払方法 ＋ データに使われている支払方法（重複なし）
+function payList(){
+  const base=[...((typeof userSettings!=='undefined'&&userSettings.payMethods)||['楽天カード','その他カード','現金','口座'])];
+  allData.forEach(r=>{ const p=payOf(r); if(!base.includes(p)) base.push(p); });
+  return base;
+}
+function payDisp(p){ return p==='口座' ? '口座引落' : p; }
+function payIcon(p){ return p==='現金' ? '💴' : p==='口座' ? '🏦' : '💳'; }
+function payColor(p){
+  const fixed={'楽天カード':'#e05555','その他カード':'#4a90d9','現金':'#3ec98e','口座':'#d4a853'};
+  if(fixed[p]) return fixed[p];
+  const extra=['#9b6dff','#f0834a','#3abcbc','#e06090','#a8cc40','#5599ff','#cc8844'];
+  const i=payList().filter(x=>!fixed[x]).indexOf(p);
+  return extra[(i<0?0:i)%extra.length];
+}
+function escHtml(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function renderPayCards(fd){
+  const el=document.getElementById('pay-cards'); if(!el) return;
+  const sums={}, cnt={};
+  fd.filter(r=>r.type!=='income').forEach(r=>{ const p=payOf(r); sums[p]=(sums[p]||0)+r.amount; cnt[p]=(cnt[p]||0)+1; });
+  el.innerHTML=payList().map(p=>`<div style="background:var(--s2);border:1px solid var(--border);border-radius:9px;padding:12px;text-align:center;"><div style="font-size:11px;color:var(--muted);margin-bottom:5px;">${payIcon(p)} ${escHtml(payDisp(p))}</div><div style="font-size:17px;font-weight:700;font-family:'DM Mono',monospace;color:${payColor(p)};">${fmt(sums[p]||0)}</div><div style="font-size:11px;color:var(--muted);margin-top:3px;">${cnt[p]||0}件</div></div>`).join('');
+}
+function updatePayFilter(){
+  const sel=document.getElementById('pay-filter'); if(!sel) return;
+  const prev=sel.value, list=payList();
+  sel.innerHTML='<option value="">全支払方法</option>'+list.map(p=>`<option value="${escHtml(p)}">${payIcon(p)} ${escHtml(payDisp(p))}</option>`).join('');
+  sel.value=list.includes(prev)?prev:'';
+}
 function renderPayChart(){
   const fd=period().filter(r=>r.type!=='income');
   const months=getMonths().reverse();
-  const payByMonth={'楽天カード':{},'その他カード':{},'現金':{},'口座':{}};
+  const methods=payList();
+  const byM={}; methods.forEach(p=>byM[p]={});
   fd.forEach(r=>{
-    const m=r.date.replace(/-/g,'/').substring(0,7);
-    const raw=r.payMethod;
-    const p=(raw&&raw!=='undefined'&&raw!=='null'&&['楽天カード','その他カード','現金','口座'].includes(raw))?raw:(raw==='カード'?'楽天カード':'楽天カード');
-    if(payByMonth[p]!==undefined) payByMonth[p][m]=(payByMonth[p][m]||0)+r.amount;
+    const m=r.date.replace(/-/g,'/').substring(0,7), p=payOf(r);
+    if(!byM[p]) byM[p]={};
+    byM[p][m]=(byM[p][m]||0)+r.amount;
   });
   const el=document.getElementById('pay-chart');
   if(!el) return;
@@ -907,12 +907,7 @@ function renderPayChart(){
     type:'bar',
     data:{
       labels:months.map(m=>{const parts=m.split('/');return`${parts[0].slice(2)}/${parts[1]}`;}),
-      datasets:[
-        {label:'💳 楽天カード',data:months.map(m=>payByMonth['楽天カード'][m]||0),backgroundColor:'#e0555544',borderColor:'#e05555',borderWidth:1,borderRadius:3,borderSkipped:false},
-        {label:'💳 その他カード',data:months.map(m=>payByMonth['その他カード'][m]||0),backgroundColor:'#4a90d944',borderColor:'#4a90d9',borderWidth:1,borderRadius:3,borderSkipped:false},
-        {label:'💴 現金',data:months.map(m=>payByMonth['現金'][m]||0),backgroundColor:'#3ec98e44',borderColor:'#3ec98e',borderWidth:1,borderRadius:3,borderSkipped:false},
-        {label:'🏦 口座',data:months.map(m=>payByMonth['口座'][m]||0),backgroundColor:'#d4a85344',borderColor:'#d4a853',borderWidth:1,borderRadius:3,borderSkipped:false},
-      ]
+      datasets:methods.map(p=>({label:`${payIcon(p)} ${payDisp(p)}`,data:months.map(m=>(byM[p]&&byM[p][m])||0),backgroundColor:payColor(p)+'44',borderColor:payColor(p),borderWidth:1,borderRadius:3,borderSkipped:false}))
     },
     options:{responsive:true,maintainAspectRatio:true,
       plugins:{legend:{labels:{color:'#8888aa',font:{size:10},boxWidth:10}},tooltip:{callbacks:{label:ctx=>` ${fmt(ctx.parsed.y)}`}}},
@@ -964,7 +959,7 @@ function renderTable(){
   if(q)fd=fd.filter(r=>r.name.toLowerCase().includes(q)||(r.memo||'').toLowerCase().includes(q)||(r.tags||[]).join(' ').includes(q));
   if(cf)fd=fd.filter(r=>r.cat===cf);
   if(tf)fd=fd.filter(r=>r.type===tf);
-  if(pf)fd=fd.filter(r=>(r.payMethod||'楽天カード')===pf);
+  if(pf)fd=fd.filter(r=>payOf(r)===pf);
   const sortOrder=document.getElementById('sort-order')?.value||'desc';
   fd=[...fd].sort((a,b)=>sortOrder==='asc'?a.date.localeCompare(b.date):b.date.localeCompare(a.date));
 
@@ -1029,7 +1024,8 @@ function openModal(i){
   document.getElementById('e-type').value=r.type||'expense';
   updateEditCats();
   document.getElementById('e-cat').value=r.cat;
-  document.getElementById('e-pay').value=r.payMethod||'楽天カード';
+  updatePaySelects();
+  document.getElementById('e-pay').value=payOf(r);
   document.getElementById('e-memo').value=r.memo||'';
   editTags=[...(r.tags||[])];renderEditTags();
   document.getElementById('edit-overlay').classList.add('open');
@@ -1812,10 +1808,11 @@ function removePayMethod(idx){
 }
 
 function updatePaySelects(){
-  const opts = userSettings.payMethods.map(p=>`<option value="${p}">💳 ${p}</option>`).join('');
+  const list=payList();
+  const opts=list.map(p=>`<option value="${escHtml(p)}">${payIcon(p)} ${escHtml(payDisp(p))}</option>`).join('');
   ['m-pay','fc-pay','e-pay'].forEach(id=>{
     const el=document.getElementById(id);
-    if(el){ const prev=el.value; el.innerHTML=opts; el.value=prev||userSettings.payMethods[0]; }
+    if(el){ const prev=el.value; el.innerHTML=opts; el.value=list.includes(prev)?prev:list[0]; }
   });
 }
 
@@ -2214,6 +2211,7 @@ async function makePdf(){
 // ── Init ──
 loadStore();
 loadSettings();
+updatePaySelects();
 initManualForm();
 document.getElementById('fc-month').value=new Date().toISOString().slice(0,7);
 refreshHome();
